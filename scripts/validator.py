@@ -1,3 +1,4 @@
+# coding: utf-8
 """
 validator.py
 Valida os dados lidos da planilha antes de qualquer cálculo.
@@ -5,7 +6,7 @@ Nunca lança exceção: retorna listas de erros para o chamador decidir o que fa
 """
 
 import pandas as pd
-from datetime import datetime
+from datetime import datetime, date
 
 TIPOS_VALIDOS = {"Receita", "Despesa"}
 
@@ -32,6 +33,12 @@ NORMALIZAR_CATEGORIA = {
     "Combustivel": "Combustível",
 }
 
+MESES_ABR_PT = {
+    1: "Jan", 2: "Fev", 3: "Mar", 4: "Abr",
+    5: "Mai", 6: "Jun", 7: "Jul", 8: "Ago",
+    9: "Set", 10: "Out", 11: "Nov", 12: "Dez",
+}
+
 
 def validar(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
     """
@@ -43,11 +50,15 @@ def validar(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
     avisos = []
     df = df.copy()
 
-    # 1. Remover linhas completamente vazias
-    df.dropna(how="all", inplace=True)
+    # Guardar o número original da linha na planilha (cabeçalho na linha 3 -> dados a partir da linha 4)
+    df["_linha_planilha"] = range(4, 4 + len(df))
+
+    # 1. Remover linhas completamente vazias (inclusive strings vazias/espaços)
+    df_limpo = df.drop(columns=["_linha_planilha"]).replace(r"^\s*$", pd.NA, regex=True)
+    df = df[~df_limpo.isna().all(axis=1)].copy()
 
     # 2. Normalizar nomes de colunas
-    df.columns = [str(c).strip().upper() for c in df.columns]
+    df.columns = [str(c).strip().upper() if c != "_linha_planilha" else c for c in df.columns]
 
     # 3. Renomear para nomes internos padronizados
     mapa_colunas = {
@@ -69,61 +80,103 @@ def validar(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
             avisos.append(f"CRÍTICO: Coluna '{col}' não encontrada na planilha.")
             return pd.DataFrame(), avisos
 
-    # 4. Remover linhas sem data e sem valor (incompletas)
-    antes = len(df)
-    df.dropna(subset=["data", "valor"], inplace=True)
-    removidas = antes - len(df)
-    if removidas > 0:
-        avisos.append(f"INFO: {removidas} linha(s) ignorada(s) por falta de data ou valor.")
+    # 4. Remover linhas sem data ou sem valor (incompletas)
+    for col in ["data", "valor"]:
+        df[col] = df[col].replace(r"^\s*$", pd.NA, regex=True)
+
+    mask_incompleta = df["data"].isna() | df["valor"].isna()
+    if mask_incompleta.any():
+        linhas_inc = df.loc[mask_incompleta, "_linha_planilha"].tolist()
+        avisos.append(
+            f"INFO: {len(linhas_inc)} linha(s) ignorada(s) por falta de data ou valor "
+            f"(linhas: {linhas_inc[:10]}{'...' if len(linhas_inc) > 10 else ''})."
+        )
+        df = df[~mask_incompleta].copy()
 
     if df.empty:
         avisos.append("AVISO: Nenhum dado válido encontrado na planilha.")
-        return df, avisos
+        return df.drop(columns=["_linha_planilha"], errors="ignore"), avisos
 
     # 5. Converter e validar DATA
+    datas_brutas = df["data"].copy()
+
     def parse_data(val):
         if pd.isnull(val):
             return pd.NaT
         if isinstance(val, datetime):
             return val
-        for fmt in ("%d/%m/%Y", "%d/%m/%y", "%Y-%m-%d", "%d-%m-%Y"):
+        s = str(val).strip()
+        for fmt in ("%d/%m/%Y", "%d/%m/%y", "%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
             try:
-                return datetime.strptime(str(val).strip(), fmt)
+                return datetime.strptime(s, fmt)
             except ValueError:
                 continue
-        return pd.NaT
+        dt = pd.to_datetime(s, dayfirst=True, errors="coerce")
+        return dt.to_pydatetime() if pd.notna(dt) else pd.NaT
 
     df["data"] = df["data"].apply(parse_data)
-    datas_invalidas = df["data"].isna().sum()
-    if datas_invalidas > 0:
-        avisos.append(f"AVISO: {datas_invalidas} linha(s) com data inválida foram removidas.")
-        df.dropna(subset=["data"], inplace=True)
+    mask_data_inv = df["data"].isna()
+    if mask_data_inv.any():
+        detalhes = [
+            f"linha {df.loc[i, '_linha_planilha']} (data={repr(datas_brutas.loc[i])})"
+            for i in df.index[mask_data_inv]
+        ]
+        avisos.append(
+            f"AVISO: {mask_data_inv.sum()} linha(s) com data inválida foram removidas: "
+            + "; ".join(detalhes)
+        )
+        df = df[~mask_data_inv].copy()
 
-    # 6. Converter e validar VALOR
-    # SUA CORREÇÃO: remove ponto (milhar) antes de trocar vírgula por ponto decimal
+    # 6. Converter e validar VALOR (seguro para float, int e formato BR/US)
+    valores_brutos = df["valor"].copy()
+
     def parse_valor(val):
+        if pd.isna(val):
+            return None
+        if isinstance(val, (int, float)):
+            return abs(float(val))
         try:
-            v = float(str(val).replace(".", "").replace(",", ".").replace("R$", "").strip())
-            return abs(v)  # garante positivo
+            s = str(val).replace("R$", "").replace("\u00a0", "").strip()
+            if not s:
+                return None
+            if "," in s and "." in s:
+                # Ex: 1.640,00 -> 1640.00
+                s = s.replace(".", "").replace(",", ".")
+            elif "," in s:
+                # Ex: 291,83 -> 291.83
+                s = s.replace(",", ".")
+            v = float(s)
+            return abs(v)
         except (ValueError, AttributeError):
             return None
 
     df["valor"] = df["valor"].apply(parse_valor)
-    valores_invalidos = df["valor"].isna().sum()
-    if valores_invalidos > 0:
-        avisos.append(f"AVISO: {valores_invalidos} linha(s) com valor inválido foram removidas.")
-        df.dropna(subset=["valor"], inplace=True)
+    mask_valor_inv = df["valor"].isna()
+    if mask_valor_inv.any():
+        detalhes = [
+            f"linha {df.loc[i, '_linha_planilha']} "
+            f"(data={df.loc[i, 'data'].strftime('%d/%m/%Y')}, valor={repr(valores_brutos.loc[i])})"
+            for i in df.index[mask_valor_inv]
+        ]
+        avisos.append(
+            f"AVISO: {mask_valor_inv.sum()} linha(s) com valor inválido foram removidas: "
+            + "; ".join(detalhes)
+        )
+        df = df[~mask_valor_inv].copy()
 
     # 7. Normalizar e validar TIPO
     df["tipo"] = df["tipo"].astype(str).str.strip().str.capitalize()
     tipos_invalidos = ~df["tipo"].isin(TIPOS_VALIDOS)
     if tipos_invalidos.any():
-        n = tipos_invalidos.sum()
+        detalhes = [
+            f"linha {df.loc[i, '_linha_planilha']} (tipo={repr(df.loc[i, 'tipo'])})"
+            for i in df.index[tipos_invalidos]
+        ]
         avisos.append(
-            f"AVISO: {n} linha(s) com tipo inválido (aceito: Receita/Despesa). "
-            f"Valores encontrados: {df.loc[tipos_invalidos, 'tipo'].unique().tolist()}"
+            f"AVISO: {tipos_invalidos.sum()} linha(s) com tipo inválido foram removidas: "
+            + "; ".join(detalhes)
         )
-        df = df[~tipos_invalidos]
+        df = df[~tipos_invalidos].copy()
 
     # 8. Normalizar CATEGORIA — migrar nomes antigos e padronizar
     df["categoria"] = df["categoria"].astype(str).str.strip()
@@ -150,8 +203,23 @@ def validar(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
     df["semana"] = df["data"].dt.isocalendar().week.astype(int)
     df["ano_semana"] = df["data"].dt.strftime("%Y-S%V")
     df["ano_mes"] = df["data"].dt.to_period("M").astype(str)
-    df["mes_label"] = df["data"].dt.strftime("%b/%Y")
+    df["mes_label"] = df.apply(lambda r: f"{MESES_ABR_PT[r['mes']]}/{r['ano']}", axis=1)
 
+    # 11. Alerta preventivo para anos fora do padrão (ex: alucinação 2023/2024 da IA)
+    ano_atual = date.today().year
+    mask_ano_suspeito = (df["ano"] < 2025) | (df["ano"] > ano_atual + 1)
+    if mask_ano_suspeito.any():
+        detalhes = [
+            f"linha {df.loc[i, '_linha_planilha']} "
+            f"({df.loc[i, 'data'].strftime('%d/%m/%Y')} - R$ {df.loc[i, 'valor']:,.2f})"
+            for i in df.index[mask_ano_suspeito]
+        ]
+        avisos.append(
+            f"AVISO: {mask_ano_suspeito.sum()} lançamento(s) com ano incomum encontrado(s): "
+            + "; ".join(detalhes)
+        )
+
+    df.drop(columns=["_linha_planilha"], inplace=True, errors="ignore")
     df.reset_index(drop=True, inplace=True)
 
     avisos.append(f"OK: {len(df)} lançamento(s) válido(s) carregado(s).")
