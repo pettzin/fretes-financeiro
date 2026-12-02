@@ -492,7 +492,7 @@ if alertas:
 st.divider()
 
 # ── Calculadora de Óleo por KM (somente cálculo, sem alterar planilha) ───────
-st.divider()
+
 st.markdown("### 🛢️ Calculadora de Óleo por KM")
 
 with st.expander("Calcular gasto de óleo por KM", expanded=False):
