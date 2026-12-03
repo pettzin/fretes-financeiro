@@ -489,10 +489,8 @@ if alertas:
             unsafe_allow_html=True
         )
 
-st.divider()
-
 # ── Calculadora de Óleo por KM (somente cálculo, sem alterar planilha) ───────
-
+st.divider()
 st.markdown("### 🛢️ Calculadora de Óleo por KM")
 
 with st.expander("Calcular gasto de óleo por KM", expanded=False):
@@ -502,7 +500,8 @@ with st.expander("Calcular gasto de óleo por KM", expanded=False):
         km_rodados = st.number_input(
             "Quilometragem (KM)",
             min_value=0.0,
-            value=0.0,
+            value=None,
+            placeholder="Ex.: 350",
             step=10.0,
             format="%.1f",
         )
@@ -520,15 +519,19 @@ with st.expander("Calcular gasto de óleo por KM", expanded=False):
         valor_frete_sim = st.number_input(
             "Valor do frete (opcional, R$)",
             min_value=0.0,
-            value=0.0,
+            value=None,
+            placeholder="Ex.: 1500,00",
             step=50.0,
             format="%.2f",
         )
 
-    custo_oleo = round(float(km_rodados) * float(valor_por_km), 2)
+    km_num = float(km_rodados) if km_rodados is not None else 0.0
+    taxa_num = float(valor_por_km) if valor_por_km is not None else 0.14
+    frete_num = float(valor_frete_sim) if valor_frete_sim is not None else 0.0
+
+    custo_oleo = round(km_num * taxa_num, 2)
 
     res_c1, res_c2, res_c3 = st.columns(3)
-
     card(
         res_c1,
         "🛢️ Gasto Estimado de Óleo",
@@ -536,12 +539,10 @@ with st.expander("Calcular gasto de óleo por KM", expanded=False):
         "metric-negativo" if custo_oleo > 0 else "",
     )
 
-    if valor_frete_sim > 0:
-        pct_oleo = (custo_oleo / valor_frete_sim) * 100
-        sobra_oleo = valor_frete_sim - custo_oleo
-
+    if frete_num > 0:
+        pct_oleo = (custo_oleo / frete_num) * 100
+        sobra_oleo = frete_num - custo_oleo
         card(res_c2, "📉 Óleo sobre o Frete", f"{pct_oleo:.1f}%")
-
         card(
             res_c3,
             "💵 Frete menos Óleo",
@@ -549,15 +550,7 @@ with st.expander("Calcular gasto de óleo por KM", expanded=False):
             "metric-positivo" if sobra_oleo >= 0 else "metric-negativo",
         )
     else:
-        res_c2.caption(
-            f"Conta: {km_rodados:g} km × {fmt(valor_por_km)} = {fmt(custo_oleo)}"
-        )
-
-st.divider()
-
-# Graficos
-st.markdown("### 📊 Gráficos")
-gerar_graficos_nuvem(res)
+        res_c2.caption(f"Conta: {km_num:g} km × {fmt(taxa_num)} = {fmt(custo_oleo)}")
 
 st.divider()
 
