@@ -554,6 +554,12 @@ with st.expander("Calcular gasto de óleo por KM", expanded=False):
 
 st.divider()
 
+# Gráficos
+st.markdown("### 📊 Gráficos")
+gerar_graficos_nuvem(res)
+
+st.divider()
+
 # Tabela
 st.markdown("### 📋 Lançamentos Recentes")
 df_exibir = df_filtrado[["data","tipo","categoria","valor","descricao"]].copy()
