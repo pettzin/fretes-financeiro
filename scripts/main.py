@@ -5,7 +5,7 @@ Ponto de entrada do sistema de controle financeiro de fretes.
 
 Uso:
   python main.py                  -> processa + abre dashboard no navegador
-  python main.py --sem-dashboard  -> so processa (chamado pelo watcher.py)
+  python main.py --sem-dashboard  -> so processa (chamado pelo watcher.py ou CI)
 
 Fluxo:
   1. Backup automatico
@@ -14,7 +14,7 @@ Fluxo:
   4. Calculos
   5. Geracao dos graficos
   6. Relatorio mensal (se necessario)
-  7. Relatorio semanal (se domingo)
+  7. Relatorio semanal (se necessario)
   8. Dashboard (opcional)
 """
 
@@ -35,11 +35,11 @@ sys.path.insert(0, BASE_DIR)
 
 try:
     import config
-    DADOS_DIR   = config.DADOS_DIR
-    BACKUP_DIR  = config.BACKUP_DIR
-    LOGS_DIR    = config.LOGS_DIR
-    PLANILHA    = config.PLANILHA_LOCAL
-    MAX_BACKUPS = config.MAX_BACKUPS
+    DADOS_DIR     = config.DADOS_DIR
+    BACKUP_DIR    = config.BACKUP_DIR
+    LOGS_DIR      = config.LOGS_DIR
+    PLANILHA      = config.PLANILHA_LOCAL
+    MAX_BACKUPS   = config.MAX_BACKUPS
     NOME_PLANILHA = config.NOME_PLANILHA
 except (ImportError, AttributeError):
     DADOS_DIR     = os.path.join(BASE_DIR, "dados")
@@ -76,7 +76,8 @@ log = logging.getLogger(__name__)
 
 def fazer_backup() -> bool:
     if not os.path.exists(PLANILHA):
-        return True  # Sem arquivo local ainda — ok, vai ler do Sheets
+        log.info("Sem planilha local para backup — seguindo para leitura do Google Sheets.")
+        return True
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     destino = os.path.join(BACKUP_DIR, f"fretes_backup_{ts}.xlsx")
     shutil.copy2(PLANILHA, destino)
@@ -102,9 +103,8 @@ def ler_dados() -> pd.DataFrame:
 
     if not df.empty:
         log.info(f"Google Sheets lido: {len(df)} linhas brutas.")
-        # Salvar copia local para backup e relatórios
-        salvar_copia_local(df, PLANILHA)
-        log.info("Copia local salva em dados/fretes.xlsx")
+        if salvar_copia_local(df, PLANILHA):
+            log.info("Copia local salva em dados/fretes.xlsx")
         return df
 
     log.warning(f"Falha ao ler Google Sheets: {erro}")
@@ -129,7 +129,7 @@ def limpar_logs_antigos(manter=30):
 
 
 def pausar_se_interativo():
-    if ABRIR_DASHBOARD:
+    if ABRIR_DASHBOARD and sys.stdin and sys.stdin.isatty():
         input("\nPressione ENTER para fechar...")
 
 
@@ -209,7 +209,7 @@ def main():
     except Exception as e:
         log.warning(f"Erro ao gerar relatorio mensal (nao critico): {e}")
 
-    # 7. Relatorio semanal (so aos domingos)
+    # 7. Relatorio semanal
     try:
         from semana import verificar_e_gerar as gerar_semanal
         pdf_sem = gerar_semanal(df)
@@ -238,7 +238,8 @@ def main():
         log.info("Dashboard encerrado.")
     except FileNotFoundError:
         log.error("Streamlit nao encontrado.")
-        input("\nPressione ENTER para fechar...")
+        if sys.stdin and sys.stdin.isatty():
+            input("\nPressione ENTER para fechar...")
 
 
 if __name__ == "__main__":
