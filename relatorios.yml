@@ -1,0 +1,43 @@
+name: Relatorios Semanal e Mensal
+
+on:
+  schedule:
+    - cron: "0 23 * * 0"   # Domingos 20:00 BRT (23:00 UTC)
+  workflow_dispatch:        # Permite testar manualmente na aba Actions
+
+jobs:
+  gerar-relatorios:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout do repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          pip install gspread google-auth pandas openpyxl matplotlib reportlab
+
+      - name: Gerar relatorios (sem dashboard)
+        env:
+          GCP_CREDENTIALS_JSON: ${{ secrets.GCP_CREDENTIALS_JSON }}
+          SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
+        run: python scripts/main.py --sem-dashboard
+
+      - name: Publicar PDFs gerados (Artifacts)
+        uses: actions/upload-artifact@v4
+        with:
+          name: relatorios-pdf-${{ github.run_number }}
+          path: |
+            saidas/relatorios/semanal/*.pdf
+            saidas/relatorios/mensal/*.pdf
+          if-no-files-found: ignore
