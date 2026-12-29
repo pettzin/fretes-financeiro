@@ -1,18 +1,21 @@
+# coding: utf-8
 """
 main.py
 Ponto de entrada do sistema de controle financeiro de fretes.
 
 Uso:
-  python main.py                  → processa + abre dashboard no navegador
-  python main.py --sem-dashboard  → só processa (chamado pelo watcher.py)
+  python main.py                  -> processa + abre dashboard no navegador
+  python main.py --sem-dashboard  -> so processa (chamado pelo watcher.py)
 
 Fluxo:
-  1. Backup automático da planilha
-  2. Leitura dos dados
-  3. Validação
-  4. Cálculos
-  5. Geração dos gráficos
-  6. (Opcional) Dashboard Streamlit
+  1. Backup automatico
+  2. Leitura dos dados (Google Sheets via API, com fallback para .xlsx local)
+  3. Validacao
+  4. Calculos
+  5. Geracao dos graficos
+  6. Relatorio mensal (se necessario)
+  7. Relatorio semanal (se domingo)
+  8. Dashboard (opcional)
 """
 
 import os
@@ -24,40 +27,40 @@ import traceback
 from datetime import datetime
 import pandas as pd
 
-# ── Caminhos ─────────────────────────────────────────────────────────────────
+# Caminhos
 BASE_DIR    = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS_DIR = os.path.join(BASE_DIR, "scripts")
 sys.path.insert(0, SCRIPTS_DIR)
 sys.path.insert(0, BASE_DIR)
 
-# Tenta carregar config.py (presente quando watcher está configurado)
 try:
     import config
-    DADOS_DIR  = config.DADOS_DIR
-    BACKUP_DIR = config.BACKUP_DIR
-    LOGS_DIR   = config.LOGS_DIR
-    PLANILHA   = config.PLANILHA_LOCAL
+    DADOS_DIR   = config.DADOS_DIR
+    BACKUP_DIR  = config.BACKUP_DIR
+    LOGS_DIR    = config.LOGS_DIR
+    PLANILHA    = config.PLANILHA_LOCAL
     MAX_BACKUPS = config.MAX_BACKUPS
-except ImportError:
-    DADOS_DIR   = os.path.join(BASE_DIR, "dados")
-    BACKUP_DIR  = os.path.join(DADOS_DIR, "backups")
-    LOGS_DIR    = os.path.join(BASE_DIR, "logs")
-    PLANILHA    = os.path.join(DADOS_DIR, "fretes.xlsx")
-    MAX_BACKUPS = 30
+    NOME_PLANILHA = config.NOME_PLANILHA
+except (ImportError, AttributeError):
+    DADOS_DIR     = os.path.join(BASE_DIR, "dados")
+    BACKUP_DIR    = os.path.join(DADOS_DIR, "backups")
+    LOGS_DIR      = os.path.join(BASE_DIR, "logs")
+    PLANILHA      = os.path.join(DADOS_DIR, "fretes.xlsx")
+    MAX_BACKUPS   = 30
+    NOME_PLANILHA = "fretes"
 
 DASHBOARD = os.path.join(SCRIPTS_DIR, "dashboard.py")
 
 for pasta in [DADOS_DIR, BACKUP_DIR, LOGS_DIR]:
     os.makedirs(pasta, exist_ok=True)
 
-# ── Flag --sem-dashboard (usado pelo watcher) ─────────────────────────────────
+# Flag --sem-dashboard
 parser = argparse.ArgumentParser(add_help=False)
-parser.add_argument("--sem-dashboard", action="store_true",
-                    help="Processa os dados sem abrir o navegador.")
+parser.add_argument("--sem-dashboard", action="store_true")
 args, _ = parser.parse_known_args()
 ABRIR_DASHBOARD = not args.sem_dashboard
 
-# ── Logging ───────────────────────────────────────────────────────────────────
+# Logging
 log_file = os.path.join(LOGS_DIR, f"execucao_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log")
 logging.basicConfig(
     level=logging.INFO,
@@ -71,12 +74,9 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 
 
-# ── Funções ───────────────────────────────────────────────────────────────────
-
 def fazer_backup() -> bool:
     if not os.path.exists(PLANILHA):
-        log.error(f"Planilha não encontrada em: {PLANILHA}")
-        return False
+        return True  # Sem arquivo local ainda — ok, vai ler do Sheets
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     destino = os.path.join(BACKUP_DIR, f"fretes_backup_{ts}.xlsx")
     shutil.copy2(PLANILHA, destino)
@@ -87,15 +87,36 @@ def fazer_backup() -> bool:
     )
     for antigo in backups[MAX_BACKUPS:]:
         os.remove(os.path.join(BACKUP_DIR, antigo))
-        log.info(f"Backup antigo removido: {antigo}")
     return True
 
 
-def ler_planilha() -> pd.DataFrame:
-    aba = "📋 Lançamentos"
-    df = pd.read_excel(PLANILHA, sheet_name=aba, header=2)
-    log.info(f"Planilha lida: {len(df)} linhas brutas.")
-    return df
+def ler_dados() -> pd.DataFrame:
+    """
+    Tenta ler do Google Sheets primeiro.
+    Cai no arquivo .xlsx local se falhar.
+    """
+    from leitor_sheets import ler_google_sheets, salvar_copia_local
+
+    log.info("Lendo dados do Google Sheets...")
+    df, erro = ler_google_sheets(NOME_PLANILHA)
+
+    if not df.empty:
+        log.info(f"Google Sheets lido: {len(df)} linhas brutas.")
+        # Salvar copia local para backup e relatórios
+        salvar_copia_local(df, PLANILHA)
+        log.info("Copia local salva em dados/fretes.xlsx")
+        return df
+
+    log.warning(f"Falha ao ler Google Sheets: {erro}")
+
+    # Fallback: arquivo local
+    if os.path.exists(PLANILHA):
+        log.info("Usando arquivo local como fallback...")
+        df = pd.read_excel(PLANILHA, header=2)
+        log.info(f"Arquivo local lido: {len(df)} linhas brutas.")
+        return df
+
+    raise Exception(f"Nao foi possivel ler os dados. Sheets: {erro} | Local: arquivo nao encontrado.")
 
 
 def limpar_logs_antigos(manter=30):
@@ -108,59 +129,54 @@ def limpar_logs_antigos(manter=30):
 
 
 def pausar_se_interativo():
-    """Só chama input() se não for chamado pelo watcher (modo interativo)."""
     if ABRIR_DASHBOARD:
         input("\nPressione ENTER para fechar...")
 
 
-# ── Main ──────────────────────────────────────────────────────────────────────
-
 def main():
     log.info("=" * 60)
     log.info("SISTEMA DE CONTROLE FINANCEIRO DE FRETES")
-    log.info(f"Execução: {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}")
-    log.info(f"Modo: {'interativo' if ABRIR_DASHBOARD else 'automático (sem dashboard)'}")
+    log.info(f"Execucao: {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}")
+    log.info(f"Modo: {'interativo' if ABRIR_DASHBOARD else 'automatico (sem dashboard)'}")
     log.info("=" * 60)
 
     # 1. Backup
-    log.info("Etapa 1/5: Criando backup...")
-    if not fazer_backup():
-        pausar_se_interativo()
-        sys.exit(1)
+    log.info("Etapa 1/5: Backup...")
+    fazer_backup()
 
     # 2. Leitura
-    log.info("Etapa 2/5: Lendo planilha...")
+    log.info("Etapa 2/5: Lendo dados...")
     try:
-        df_bruto = ler_planilha()
+        df_bruto = ler_dados()
     except Exception as e:
-        log.error(f"Erro ao ler planilha: {e}")
+        log.error(f"Erro ao ler dados: {e}")
         log.error(traceback.format_exc())
         pausar_se_interativo()
         sys.exit(1)
 
-    # 3. Validação
-    log.info("Etapa 3/5: Validando dados...")
+    # 3. Validacao
+    log.info("Etapa 3/5: Validando...")
     try:
         from validator import validar
         df, avisos = validar(df_bruto)
         for aviso in avisos:
-            if "CRÍTICO" in aviso:
+            if "CRITICO" in aviso or "CRÍTICO" in aviso:
                 log.error(aviso)
             elif "AVISO" in aviso:
                 log.warning(aviso)
             else:
                 log.info(aviso)
         if df.empty:
-            log.warning("Nenhum dado válido. Verifique a planilha.")
+            log.warning("Nenhum dado valido. Verifique a planilha.")
             pausar_se_interativo()
             sys.exit(0)
     except Exception as e:
-        log.error(f"Erro na validação: {e}")
+        log.error(f"Erro na validacao: {e}")
         log.error(traceback.format_exc())
         pausar_se_interativo()
         sys.exit(1)
 
-    # 4. Cálculos
+    # 4. Calculos
     log.info("Etapa 4/5: Calculando indicadores...")
     try:
         from calculator import calcular_tudo
@@ -170,47 +186,46 @@ def main():
         log.info(f"  Despesas : R$ {t['total_despesas']:,.2f}")
         log.info(f"  Lucro    : R$ {t['lucro_total']:,.2f}  ({t['margem_pct']}%)")
     except Exception as e:
-        log.error(f"Erro nos cálculos: {e}")
+        log.error(f"Erro nos calculos: {e}")
         log.error(traceback.format_exc())
         pausar_se_interativo()
         sys.exit(1)
 
-    # 5. Gráficos
-    log.info("Etapa 5/5: Gerando gráficos...")
+    # 5. Graficos
+    log.info("Etapa 5/5: Gerando graficos...")
     try:
         from reporter import gerar_todos
         graficos = gerar_todos(resultados)
-        log.info(f"  {len(graficos)} gráfico(s) gerado(s).")
+        log.info(f"  {len(graficos)} grafico(s) gerado(s).")
     except Exception as e:
-        log.warning(f"Erro ao gerar gráficos (não crítico): {e}")
+        log.warning(f"Erro ao gerar graficos (nao critico): {e}")
 
-    # 6. Relatório mensal (só no dia 1 de cada mês)
+    # 6. Relatorio mensal
     try:
         from relatorio import verificar_e_gerar as gerar_mensal
         pdf = gerar_mensal(df)
         if pdf:
-            log.info(f'Relatorio mensal gerado: {os.path.basename(pdf)}')
+            log.info(f"Relatorio mensal gerado: {os.path.basename(pdf)}")
     except Exception as e:
-        log.warning(f'Erro ao gerar relatorio mensal (nao critico): {e}')
+        log.warning(f"Erro ao gerar relatorio mensal (nao critico): {e}")
 
-    # 6b. Relatório semanal (só aos domingos)
+    # 7. Relatorio semanal (so aos domingos)
     try:
         from semana import verificar_e_gerar as gerar_semanal
         pdf_sem = gerar_semanal(df)
         if pdf_sem:
-            log.info(f'Relatorio semanal gerado: {os.path.basename(pdf_sem)}')
+            log.info(f"Relatorio semanal gerado: {os.path.basename(pdf_sem)}")
     except Exception as e:
-        log.warning(f'Erro ao gerar relatorio semanal (nao critico): {e}')
+        log.warning(f"Erro ao gerar relatorio semanal (nao critico): {e}")
 
     limpar_logs_antigos()
 
-    # 7. Dashboard (somente se não for chamado pelo watcher)
+    # 8. Dashboard
     if not ABRIR_DASHBOARD:
-        log.info("Processamento automático concluído. Dashboard será atualizado.")
+        log.info("Processamento automatico concluido.")
         sys.exit(0)
 
-    log.info("Abrindo dashboard no navegador...")
-    log.info("Para fechar o dashboard, pressione Ctrl+C nesta janela.")
+    log.info("Abrindo dashboard...")
     try:
         import subprocess
         subprocess.run([
@@ -220,9 +235,9 @@ def main():
             "--server.port", "8501",
         ])
     except KeyboardInterrupt:
-        log.info("Dashboard encerrado pelo usuário.")
+        log.info("Dashboard encerrado.")
     except FileNotFoundError:
-        log.error("Streamlit não encontrado. Execute: pip install streamlit")
+        log.error("Streamlit nao encontrado.")
         input("\nPressione ENTER para fechar...")
 
 
