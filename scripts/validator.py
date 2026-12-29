@@ -31,6 +31,7 @@ NORMALIZAR_CATEGORIA = {
     "Pedagio": "Pedágio",
     "Manutencao": "Manutenção",
     "Combustivel": "Combustível",
+    "Óleo": "Óleo (KM)"
 }
 
 MESES_ABR_PT = {
